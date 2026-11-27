@@ -1,0 +1,67 @@
+# ==========================================================================
+# PostPilot flow: TAX  (TEMPLATE — placeholders only, committed to the repo)
+# --------------------------------------------------------------------------
+# Real addresses + signature live in flows/tax.local.yaml (gitignored).
+# The loader prefers the .local file when present.
+#
+# A "flow" describes one kind of incoming mail: how to recognise it (match),
+# whether to split it into individual letters (split), and how to deliver it
+# (delivery). Optional subroutes pick a final recipient within the flow.
+#
+# One scanned PDF = one flow (you scan by intent). Classification reads the
+# whole PDF text, so sideways cover pages without a text layer still match
+# via the letter pages behind them.
+# ==========================================================================
+
+name: "TAX"
+
+# --- How to recognise this flow -------------------------------------------
+# senders = strong signal, keywords = weak and additive. Scores are summed;
+# the highest-scoring flow across all flows/*.yaml wins.
+match:
+  senders:
+    - {pattern: "Finanzamt",   score: 50}
+    - {pattern: "Steuerkasse", score: 40}
+  keywords:
+    - {pattern: "Steuernummer",  score: 10}
+    - {pattern: "Umsatzsteuer",  score: 10}
+    - {pattern: "Aktenzeichen",  score: 5}
+    - {pattern: "Pfändung",      score: 5}
+    - {pattern: "Vollstreckung", score: 5}
+
+# --- Split? ----------------------------------------------------------------
+# true  -> one scan holds several letters; split them at the incoming stamp
+#          (blue+red) or yellow envelope, one delivery per letter.
+# false -> keep the whole PDF as a single document.
+split: true
+
+# --- Delivery --------------------------------------------------------------
+# type: email | eml | simtt_ticket
+# mode: draft (create for manual review) | send (send immediately)
+delivery:
+  type: email
+  mode: draft           # TAX letters are reviewed before sending
+  to: "tax@example.com" # fallback recipient if no subroute matches
+  subject_template: "TAX Letter"
+  body_template: |
+    Thanks and best regards,
+
+    <Name>
+    <Role>
+    <Department>
+
+# --- Subroutes (pick the final recipient within TAX) ----------------------
+# Highest score wins. Below subroute_min_score or a tie -> review.
+# 'pattern' is an exact regex; 'fuzzy' is an optional OCR-tolerant term
+# (never fuzzy-match the raw regex).
+subroute_min_score: 40
+subroutes:
+  - name: "DETAINTAKE"
+    email: "detaintake@example.com"
+    patterns:
+      - {pattern: "3\\s?P\\s?VAT", fuzzy: "3P VAT",        score: 50}
+      - {pattern: "Tax\\s?depar",  fuzzy: "Tax department", score: 50}
+  - name: "GARNISHMENT"
+    email: "garnishment@example.com"
+    patterns:
+      - {pattern: "Garnishm[a-z]{0,3}", fuzzy: "Garnishment", score: 50}

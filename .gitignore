@@ -14,6 +14,7 @@ debug*.png
 
 # Echte Konfiguration mit internen Adressen/Signatur — nur lokal, nie ins Repo.
 config/*.local.yaml
+config/**/*.local.yaml
 
 # === Laufzeit-/Arbeitsverzeichnisse ===
 logs/

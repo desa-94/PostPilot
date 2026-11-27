@@ -1,0 +1,32 @@
+# ==========================================================================
+# PostPilot flow: BUSINESS  (TEMPLATE — placeholders only, committed to repo)
+# --------------------------------------------------------------------------
+# Real recipient lives in flows/business.local.yaml (gitignored).
+#
+# Amazon Business mail: the recipient field always reads "Amazon Business".
+# Scanned as one PDF, kept whole (no split), delivered as a single email.
+# ==========================================================================
+
+name: "BUSINESS"
+
+# Recognised by the recipient/address line containing "Amazon Business".
+# Both the sender-side and keyword matchers search the full PDF text, so a
+# recipient-line match works as a keyword here.
+match:
+  keywords:
+    - {pattern: "Amazon\\s?Business", score: 60}
+
+# One scan = one document. Do not split.
+split: false
+
+delivery:
+  type: email
+  mode: send                       # Business goes out directly (adjust if needed)
+  to: "business@example.com"
+  subject_template: "Amazon Business — forwarded mail"
+  body_template: |
+    Thanks and best regards,
+
+    <Name>
+    <Role>
+    <Department>
