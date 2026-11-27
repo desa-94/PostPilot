@@ -66,6 +66,17 @@ def run(
     day = day or date.today().strftime("%d_%m_%Y")
     out_dir = Path(out_base) / day
 
+    # Clear stale letter PDFs from a previous run in this exact folder, so the
+    # router never re-processes letters that don't belong to the current
+    # source. Only *.pdf directly in out_dir are removed (not recursive), so
+    # sibling multi-source subfolders (…/01, …/02) stay untouched.
+    if out_dir.exists():
+        for old in out_dir.glob("*.pdf"):
+            try:
+                old.unlink()
+            except OSError as exc:
+                log.warning("could not remove stale split file %s: %s", old.name, exc)
+
     log.info("splitting %s -> %s", pdf, out_dir)
     split = split_by_stamps(
         pdf, out_dir, review_dir, StampConfig(resolution=resolution)
@@ -428,6 +439,9 @@ def _main() -> None:
     parser.add_argument("--no-flag", action="store_true")
     parser.add_argument("--backend", choices=["auto", "outlook", "eml"], default="auto")
     parser.add_argument("--resolution", type=int, default=150)
+    parser.add_argument("--menu", action="store_true", help="Start the interactive menu")
+    parser.add_argument("--web", action="store_true", help="Start the local web dashboard")
+    parser.add_argument("--port", type=int, default=5000, help="Web dashboard port")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -435,6 +449,16 @@ def _main() -> None:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
+
+    if args.menu:
+        interactive_menu()
+        return
+
+    if args.web:
+        from postpilot import web
+
+        web.run_web(port=args.port)
+        return
 
     if args.fetch:
         st = scantome_settings()
