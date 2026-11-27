@@ -7,6 +7,9 @@ pdfplumber>=0.10     # Textlayer lesen (pdf_extract)
 numpy>=1.24          # Farb-/Pixelanalyse der Stempel
 Pillow>=10.0         # Bildverarbeitung + Debug-Bilder
 
+# --- Web dashboard (py -m postpilot --web) ---
+Flask>=3.0           # local operations desk, bound to 127.0.0.1 only
+
 # --- kommt in späteren Modulen ---
 rapidfuzz>=3.0       # Fuzzy-Matching OCR-toleranter Absender (rule_engine)
 PyYAML>=6.0          # config/departments.yaml, settings.yaml

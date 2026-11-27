@@ -11,6 +11,11 @@ _OL_MAIL_ITEM = 0
 # Outlook FlagStatus values (OlFlagStatus)
 _OL_FLAG_COMPLETE = 1  # green check mark
 _OL_FLAG_MARKED = 2  # red follow-up flag
+_OL_NO_FLAG = 0  # no flag
+
+# Category name delimiter differs by Windows locale (often ";" on German
+# installs, "," elsewhere). We split on both when reading.
+_CAT_SPLIT = (";", ",")
 
 
 def _get_outlook():
@@ -201,6 +206,112 @@ def mark_message_complete(
     Returns:
         True if the flag was set, False otherwise (e.g. mail not found).
     """
+    # Thin wrapper over the generic set_message_flag (kept for callers in
+    # __main__.py that predate the dashboard work).
+    return set_message_flag(entry_id, "complete" if complete else "marked")
+
+
+def _split_categories(raw: str | None) -> list[str]:
+    """Split Outlook's category string on either ';' or ',' (locale-safe)."""
+    if not raw:
+        return []
+    sep = ";" if ";" in raw else ","
+    return [c.strip() for c in raw.split(sep) if c.strip()]
+
+
+def _flag_label(status: int) -> str:
+    return {
+        _OL_FLAG_COMPLETE: "complete",
+        _OL_FLAG_MARKED: "marked",
+        _OL_NO_FLAG: "none",
+    }.get(status, "unknown")
+
+
+def list_messages(
+    folder_path: str,
+    *,
+    max_count: int = 50,
+    only_unread: bool = False,
+) -> list[dict]:
+    """List messages in a folder with the metadata a dashboard needs.
+
+    Returns newest-first. Each row has entry_id, subject, sender, received
+    (ISO-ish string), unread (bool), flag ("none"/"marked"/"complete") and
+    categories (list[str]). Read-only: nothing is modified.
+
+    Args:
+        folder_path: Outlook folder path (e.g. "Inbox" or
+            "sasdenis@amazon.de/Scan 2 Me").
+        max_count: Maximum number of messages to return.
+        only_unread: If True, only unread mails are returned.
+    """
+    outlook = _get_outlook()
+    namespace = outlook.GetNamespace("MAPI")
+    folder = _resolve_folder(namespace, folder_path)
+
+    items = folder.Items
+    try:
+        items.Sort("[ReceivedTime]", True)  # newest first
+    except Exception:
+        pass
+    if only_unread:
+        try:
+            items = items.Restrict("[UnRead] = True")
+        except Exception as exc:
+            log.warning("Restrict(unread) failed: %s", exc)
+
+    rows: list[dict] = []
+    for item in items:
+        if len(rows) >= max_count:
+            break
+        try:
+            # Skip non-mail items (meeting requests, reports) defensively
+            entry_id = getattr(item, "EntryID", "") or ""
+            subject = getattr(item, "Subject", "") or ""
+            received = str(getattr(item, "ReceivedTime", "") or "")
+            sender = getattr(item, "SenderName", "") or ""
+            try:
+                unread = bool(item.UnRead)
+            except Exception:
+                unread = False
+            try:
+                flag = _flag_label(int(getattr(item, "FlagStatus", 0) or 0))
+            except Exception:
+                flag = "unknown"
+            cats = _split_categories(getattr(item, "Categories", "") or "")
+            rows.append(
+                {
+                    "entry_id": entry_id,
+                    "subject": subject,
+                    "sender": sender,
+                    "received": received,
+                    "unread": unread,
+                    "flag": flag,
+                    "categories": cats,
+                }
+            )
+        except Exception as exc:
+            log.warning("skipped an item while listing: %s", exc)
+            continue
+
+    log.info("listed %d message(s) from '%s'", len(rows), folder_path)
+    return rows
+
+
+def set_message_flag(entry_id: str, state: str = "complete") -> bool:
+    """Set a mail's follow-up flag to 'marked' (red), 'complete' (green) or 'none'.
+
+    Generalises mark_message_complete so the dashboard can set any flag
+    state. Returns True on success, False otherwise.
+    """
+    mapping = {
+        "marked": _OL_FLAG_MARKED,
+        "complete": _OL_FLAG_COMPLETE,
+        "none": _OL_NO_FLAG,
+    }
+    if state not in mapping:
+        log.warning("unknown flag state %r (use marked/complete/none)", state)
+        return False
     if not entry_id:
         return False
     try:
@@ -210,27 +321,173 @@ def mark_message_complete(
     except Exception as exc:
         log.warning("could not resolve mail %s: %s", entry_id[:12], exc)
         return False
-
     try:
-        if complete:
-            item.FlagStatus = _OL_FLAG_COMPLETE
+        item.FlagStatus = mapping[state]
+        if state == "complete":
             try:
                 from datetime import datetime
 
                 item.TaskCompletedDate = datetime.now()
             except Exception:
-                pass  # TaskCompletedDate is optional / version-dependent
-        else:
-            item.FlagStatus = _OL_FLAG_MARKED
+                pass
         item.Save()
-        log.info(
-            "flag -> %s (mail: %s)",
-            "complete" if complete else "marked",
-            entry_id[:12],
-        )
+        log.info("flag -> %s (mail: %s)", state, entry_id[:12])
         return True
     except Exception as exc:  # pragma: no cover
         log.warning("could not set flag on mail %s: %s", entry_id[:12], exc)
+        return False
+
+
+def set_message_categories(entry_id: str, categories: Sequence[str]) -> bool:
+    """Replace a mail's categories with the given list (locale-safe)."""
+    if not entry_id:
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        item = namespace.GetItemFromID(entry_id)
+    except Exception as exc:
+        log.warning("could not resolve mail %s: %s", entry_id[:12], exc)
+        return False
+    try:
+        # Outlook accepts a comma-separated string; it normalises internally.
+        item.Categories = ", ".join(c.strip() for c in categories if c.strip())
+        item.Save()
+        log.info("categories set on %s: %s", entry_id[:12], list(categories))
+        return True
+    except Exception as exc:  # pragma: no cover
+        log.warning("could not set categories on %s: %s", entry_id[:12], exc)
+        return False
+
+
+def add_message_category(entry_id: str, category: str) -> bool:
+    """Add a single category to a mail (keeping existing ones)."""
+    if not entry_id or not category.strip():
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        item = namespace.GetItemFromID(entry_id)
+        current = _split_categories(getattr(item, "Categories", "") or "")
+    except Exception as exc:
+        log.warning("could not resolve mail %s: %s", entry_id[:12], exc)
+        return False
+    if category.strip() in current:
+        return True  # already present
+    current.append(category.strip())
+    return set_message_categories(entry_id, current)
+
+
+def remove_message_category(entry_id: str, category: str) -> bool:
+    """Remove a single category from a mail (keeping the others)."""
+    if not entry_id:
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        item = namespace.GetItemFromID(entry_id)
+        current = _split_categories(getattr(item, "Categories", "") or "")
+    except Exception as exc:
+        log.warning("could not resolve mail %s: %s", entry_id[:12], exc)
+        return False
+    remaining = [c for c in current if c.lower() != category.strip().lower()]
+    if len(remaining) == len(current):
+        return True  # nothing to remove
+    return set_message_categories(entry_id, remaining)
+
+
+def list_master_categories() -> list[dict]:
+    """List the master category list (name + color index + id)."""
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        cats = namespace.Categories
+    except Exception as exc:
+        log.warning("could not read master categories: %s", exc)
+        return []
+    rows: list[dict] = []
+    for c in cats:
+        try:
+            rows.append(
+                {
+                    "name": c.Name,
+                    "color": int(getattr(c, "Color", 0) or 0),
+                    "category_id": getattr(c, "CategoryID", "") or "",
+                }
+            )
+        except Exception:
+            continue
+    return rows
+
+
+def add_master_category(name: str, color: int = 0) -> bool:
+    """Add a category to the master list. color is an OlCategoryColor int.
+
+    color=0 (olCategoryColorNone) lets Outlook pick the first unused color.
+    """
+    if not name.strip():
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        cats = namespace.Categories
+        # Avoid duplicates (Outlook would raise)
+        for c in cats:
+            if c.Name.lower() == name.strip().lower():
+                log.info("master category already exists: %s", name)
+                return True
+        if color:
+            cats.Add(name.strip(), color)
+        else:
+            cats.Add(name.strip())
+        log.info("master category added: %s (color=%s)", name, color)
+        return True
+    except Exception as exc:  # pragma: no cover
+        log.warning("could not add master category %r: %s", name, exc)
+        return False
+
+
+def remove_master_category(name: str) -> bool:
+    """Remove a category from the master list by name."""
+    if not name.strip():
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        cats = namespace.Categories
+        target = None
+        for c in cats:
+            if c.Name.lower() == name.strip().lower():
+                target = c
+                break
+        if target is None:
+            log.info("master category not found: %s", name)
+            return False
+        cats.Remove(target.CategoryID)
+        log.info("master category removed: %s", name)
+        return True
+    except Exception as exc:  # pragma: no cover
+        log.warning("could not remove master category %r: %s", name, exc)
+        return False
+
+
+def rename_master_category(old_name: str, new_name: str) -> bool:
+    """Rename a category in the master list (color/shortcut preserved)."""
+    if not old_name.strip() or not new_name.strip():
+        return False
+    try:
+        outlook = _get_outlook()
+        namespace = outlook.GetNamespace("MAPI")
+        cats = namespace.Categories
+        for c in cats:
+            if c.Name.lower() == old_name.strip().lower():
+                c.Name = new_name.strip()
+                log.info("master category renamed: %s -> %s", old_name, new_name)
+                return True
+        log.info("master category not found: %s", old_name)
+        return False
+    except Exception as exc:  # pragma: no cover
+        log.warning("could not rename master category: %s", exc)
         return False
 
 
